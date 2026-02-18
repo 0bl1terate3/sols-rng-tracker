@@ -2,6 +2,10 @@
 
 Windows desktop tracker for Sol's RNG that reads Roblox logs and tracks merchants, biome/aura presence, and runtime session diagnostics.
 
+## Tracker Preview
+
+![Sol's RNG Tracker](assets/tracker.png)
+
 ## What it tracks
 
 - Merchant events from chat/log lines (`Mari`, `Jester`, and fallback `merchant npc` signal).
