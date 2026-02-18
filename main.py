@@ -107,13 +107,54 @@ WM_SETFOCUS = 0x0007
 WM_NCACTIVATE = 0x0086
 WA_ACTIVE = 1
 VK_SPACE = 0x20
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+ROBLOX_TARGET_PROCESS_NAMES = {"robloxplayerbeta.exe", "windows10universal.exe"}
 
 if os.name == "nt":
     _USER32 = ctypes.WinDLL("user32", use_last_error=True)
+    _KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
     _ENUM_WINDOWS_PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    _USER32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    _USER32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    _KERNEL32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _KERNEL32.OpenProcess.restype = wintypes.HANDLE
+    _KERNEL32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    _KERNEL32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    _KERNEL32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _KERNEL32.CloseHandle.restype = wintypes.BOOL
 else:  # pragma: no cover
     _USER32 = None
+    _KERNEL32 = None
     _ENUM_WINDOWS_PROC = None
+
+
+def _get_hwnd_process_name(hwnd: int) -> Optional[str]:
+    if _USER32 is None or _KERNEL32 is None:
+        return None
+
+    pid = wintypes.DWORD(0)
+    _USER32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if pid.value == 0:
+        return None
+
+    proc_handle = _KERNEL32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+    if not proc_handle:
+        return None
+
+    try:
+        size = wintypes.DWORD(32768)
+        path_buf = ctypes.create_unicode_buffer(size.value)
+        ok = _KERNEL32.QueryFullProcessImageNameW(proc_handle, 0, path_buf, ctypes.byref(size))
+        if not ok:
+            return None
+        return os.path.basename(path_buf.value).lower()
+    finally:
+        _KERNEL32.CloseHandle(proc_handle)
 
 
 def _list_roblox_target_windows() -> List[int]:
@@ -121,22 +162,21 @@ def _list_roblox_target_windows() -> List[int]:
         return []
 
     windows: List[int] = []
+    seen: set[int] = set()
 
     @_ENUM_WINDOWS_PROC
     def _enum_proc(hwnd: int, _lparam: int) -> bool:
         if _USER32.IsWindowVisible(hwnd) == 0:
             return True
-        title_len = _USER32.GetWindowTextLengthW(hwnd)
-        if title_len <= 0:
-            return True
-        title_buf = ctypes.create_unicode_buffer(title_len + 1)
-        _USER32.GetWindowTextW(hwnd, title_buf, title_len + 1)
-        title = title_buf.value or ""
-        if "roblox" not in title.lower():
+        process_name = _get_hwnd_process_name(hwnd)
+        if process_name not in ROBLOX_TARGET_PROCESS_NAMES:
             return True
 
         render_child = _USER32.FindWindowExW(hwnd, 0, "RenderWindow", None)
-        windows.append(int(render_child if render_child else hwnd))
+        target = int(render_child if render_child else hwnd)
+        if target not in seen:
+            seen.add(target)
+            windows.append(target)
         return True
 
     _USER32.EnumWindows(_enum_proc, 0)
